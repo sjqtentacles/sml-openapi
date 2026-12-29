@@ -12,7 +12,8 @@ equivalent JSON parse equal.
 No FFI, threads, clock or randomness: the same input always builds the same
 model and serializes to the same bytes under **MLton** and **Poly/ML**. Paths,
 properties, responses and parameters keep document order, and the model holds
-no `real` values, so it admits ordinary structural equality and round-trips:
+no `real` values (fractional numbers in `enum` are kept as text), so it admits
+ordinary structural equality and round-trips:
 `parse` ∘ `toJson` ∘ `parse` (and the YAML pair) yield an equal model.
 
 - Typed model: `openapi` / `info` / `server` / `pathItem` (operations keyed by
@@ -26,17 +27,24 @@ no `real` values, so it admits ordinary structural equality and round-trips:
 
 ```sml
 structure OpenApi : sig
+  datatype value = VNull | VBool of bool | VInt of IntInf.int
+                 | VReal of string       (* the number as JSON text *)
+                 | VStr of string | VArr of value list | VObj of (string * value) list
+  val valueToString : value -> string    (* strings as is, the rest as JSON text *)
+
   datatype schema = Schema of
     { sref : string option, stype : string option, sformat : string option
     , properties : (string * schema) list, items : schema option
-    , required : string list, enum : string list }
+    , required : string list, enum : value list }
   type info       = { title : string, version : string, description : string option }
   type server     = { url : string, description : string option }
-  type parameter  = { name : string, location : string, required : bool
+  (* sref: the "$ref" when the object is a reference; the rest is then empty *)
+  type parameter  = { sref : string option, name : string, location : string, required : bool
                     , description : string option, schema : schema option }
   type mediaType  = string * schema
-  type response   = { description : string, content : mediaType list }
-  type requestBody = { description : string option, required : bool, content : mediaType list }
+  type response   = { sref : string option, description : string, content : mediaType list }
+  type requestBody = { sref : string option, description : string option, required : bool
+                     , content : mediaType list }
   type operation  = { operationId : string option, summary : string option
                     , description : string option, parameters : parameter list
                     , requestBody : requestBody option, responses : (string * response) list }
@@ -185,14 +193,14 @@ examples/
   demo.sml       parse YAML / inspect / serialize JSON / round-trip
 test/
   harness.sml    shared assertion harness
-  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (39 checks)
+  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (61 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-39 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
+61 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
 **both** JSON and the equivalent YAML: top-level fields, servers, the `/pets`
 path with `get` (operationId `listPets`, a `200` response whose schema is an
 array of `$ref` `#/components/schemas/Pet`) and `post` (a required
@@ -201,6 +209,9 @@ array of `$ref` `#/components/schemas/Pet`) and `post` (a required
 encodings are asserted to parse to the same model, and both JSON and YAML
 serialization are re-parsed to confirm structural round-trips. Run
 `make all-tests` to verify identical output under both compilers.
+
+Further checks cover `$ref` in parameters, responses and request bodies, `---`
+document markers, and typed `enum` members.
 
 Integers are handled losslessly. `sml-json`'s `JInt` and `sml-yaml`'s `Int`
 both carry an arbitrary-precision `IntInf.int`, so the YAML↔JSON bridge is the

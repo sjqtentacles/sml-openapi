@@ -7,6 +7,15 @@
 structure OpenApi :> OPENAPI =
 struct
   (* ===================== model ===================== *)
+  datatype value =
+      VNull
+    | VBool of bool
+    | VInt  of IntInf.int
+    | VReal of string
+    | VStr  of string
+    | VArr  of value list
+    | VObj  of (string * value) list
+
   datatype schema = Schema of
     { sref       : string option
     , stype      : string option
@@ -14,18 +23,20 @@ struct
     , properties : (string * schema) list
     , items      : schema option
     , required   : string list
-    , enum       : string list }
+    , enum       : value list }
 
   type info =
     { title : string, version : string, description : string option }
   type server = { url : string, description : string option }
   type parameter =
-    { name : string, location : string, required : bool
+    { sref : string option, name : string, location : string, required : bool
     , description : string option, schema : schema option }
   type mediaType = string * schema
-  type response = { description : string, content : mediaType list }
+  type response =
+    { sref : string option, description : string, content : mediaType list }
   type requestBody =
-    { description : string option, required : bool, content : mediaType list }
+    { sref : string option, description : string option, required : bool
+    , content : mediaType list }
   type operation =
     { operationId : string option, summary : string option
     , description : string option, parameters : parameter list
@@ -52,7 +63,7 @@ struct
     | asArr _ = oerr "expected a JSON/YAML array"
   fun find kvs k = Option.map #2 (List.find (fn (k2, _) => k2 = k) kvs)
 
-  (* Render any scalar to a string (used for `required` / `enum` members). *)
+  (* Render any scalar to a string (used for `required` members). *)
   fun scalarStr (Json.JStr s)  = s
     (* `JInt` is arbitrary-precision (`IntInf.int`); render it directly with
        `IntInf.toString` so large integers survive losslessly and print
@@ -74,8 +85,42 @@ struct
         | SOME Json.JNull => NONE
         | SOME _ => oerr ("field '" ^ k ^ "' must be a string")
         | NONE => NONE
+  (* A required string, which may be absent from a Reference Object. *)
+  fun strFieldOrRef kvs k =
+      if isSome (optStr kvs "$ref") then getOpt (optStr kvs k, "")
+      else strField kvs k
   fun boolField kvs k =
       case find kvs k of SOME (Json.JBool b) => b | _ => false
+
+  (* ===================== value <-> Json.json ===================== *)
+  fun valueOf j =
+      case j of
+          Json.JNull    => VNull
+        | Json.JBool b  => VBool b
+        | Json.JInt n   => VInt n
+        | Json.JReal r  =>
+            if Real.isFinite r then VReal (JsonPretty.toString j)
+            else oerr "number is not finite"
+        | Json.JStr s   => VStr s
+        | Json.JArr xs  => VArr (List.map valueOf xs)
+        | Json.JObj kvs => VObj (List.map (fn (k, v) => (k, valueOf v)) kvs)
+
+  fun valueToJson v =
+      case v of
+          VNull    => Json.JNull
+        | VBool b  => Json.JBool b
+        | VInt n   => Json.JInt n
+        | VReal s  =>
+            (case Json.parseJson s of
+                 CharParsec.Ok (j as Json.JReal _) => j
+               | CharParsec.Ok (j as Json.JInt _)  => j
+               | _ => oerr ("not a JSON number: " ^ s))
+        | VStr s   => Json.JStr s
+        | VArr xs  => Json.JArr (List.map valueToJson xs)
+        | VObj kvs => Json.JObj (List.map (fn (k, v) => (k, valueToJson v)) kvs)
+
+  fun valueToString (VStr s) = s
+    | valueToString v = JsonPretty.toString (valueToJson v)
 
   (* ===================== model <- Json.json ===================== *)
   fun schemaOf j =
@@ -92,7 +137,7 @@ struct
                 SOME r => List.map scalarStr (asArr r) | NONE => []
         val enum =
             case find kvs "enum" of
-                SOME e => List.map scalarStr (asArr e) | NONE => []
+                SOME e => List.map valueOf (asArr e) | NONE => []
       in
         Schema { sref = optStr kvs "$ref", stype = optStr kvs "type",
                  sformat = optStr kvs "format", properties = properties,
@@ -110,7 +155,8 @@ struct
 
   fun responseOf j =
       let val kvs = asObj j
-      in { description = (case find kvs "description" of
+      in { sref = optStr kvs "$ref",
+           description = (case find kvs "description" of
                               SOME (Json.JStr s) => s | _ => ""),
            content = (case find kvs "content" of
                           SOME c => contentOf c | NONE => []) }
@@ -118,7 +164,8 @@ struct
 
   fun parameterOf j =
       let val kvs = asObj j
-      in { name = strField kvs "name", location = strField kvs "in",
+      in { sref = optStr kvs "$ref",
+           name = strFieldOrRef kvs "name", location = strFieldOrRef kvs "in",
            required = boolField kvs "required",
            description = optStr kvs "description",
            schema = (case find kvs "schema" of
@@ -127,7 +174,7 @@ struct
 
   fun requestBodyOf j =
       let val kvs = asObj j
-      in { description = optStr kvs "description",
+      in { sref = optStr kvs "$ref", description = optStr kvs "description",
            required = boolField kvs "required",
            content = (case find kvs "content" of
                           SOME c => contentOf c | NONE => []) }
@@ -220,8 +267,13 @@ struct
           CharParsec.Ok j => modelFromJson j
         | CharParsec.Err e => raise OpenApiError (CharParsec.errorToString e)
 
+  (* `parseAll` accepts `---` lines where `parse` does not. An empty document,
+     such as the comments above a leading `---`, does not count. *)
   fun parseYaml s =
-      modelFromJson (yamlToJson (Yaml.parse s))
+      (case List.filter (fn Yaml.Null => false | _ => true) (Yaml.parseAll s) of
+           [doc] => modelFromJson (yamlToJson doc)
+         | [] => oerr "empty YAML document"
+         | _ => oerr "expected a single YAML document")
       handle Fail m => raise OpenApiError m
 
   fun looksLikeJson s =
@@ -242,6 +294,9 @@ struct
   (* ===================== model -> Json.json ===================== *)
   fun optField k NONE = []
     | optField k (SOME s) = [(k, Json.JStr s)]
+  (* A required string; an empty one is left out next to a `$ref`. *)
+  fun reqField sref k s =
+      if isSome sref andalso s = "" then [] else [(k, Json.JStr s)]
 
   fun schemaToJson (Schema s) =
       Json.JObj (
@@ -251,7 +306,7 @@ struct
         @ (case #required s of [] => []
              | r => [("required", Json.JArr (List.map Json.JStr r))])
         @ (case #enum s of [] => []
-             | e => [("enum", Json.JArr (List.map Json.JStr e))])
+             | e => [("enum", Json.JArr (List.map valueToJson e))])
         @ (case #items s of NONE => []
              | SOME it => [("items", schemaToJson it)])
         @ (case #properties s of [] => []
@@ -262,18 +317,21 @@ struct
       Json.JObj (List.map (fn (mt, sch) =>
                     (mt, Json.JObj [("schema", schemaToJson sch)])) content)
 
-  fun responseToJson ({ description, content } : response) =
-      Json.JObj ([("description", Json.JStr description)]
+  fun responseToJson ({ sref, description, content } : response) =
+      Json.JObj (optField "$ref" sref
+                 @ reqField sref "description" description
                  @ (case content of [] => [] | c => [("content", contentToJson c)]))
 
-  fun parameterToJson ({ name, location, required, description, schema } : parameter) =
-      Json.JObj ([("name", Json.JStr name), ("in", Json.JStr location)]
+  fun parameterToJson ({ sref, name, location, required, description, schema } : parameter) =
+      Json.JObj (optField "$ref" sref
+                 @ reqField sref "name" name @ reqField sref "in" location
                  @ (if required then [("required", Json.JBool true)] else [])
                  @ optField "description" description
                  @ (case schema of NONE => [] | SOME sc => [("schema", schemaToJson sc)]))
 
-  fun requestBodyToJson ({ description, required, content } : requestBody) =
-      Json.JObj (optField "description" description
+  fun requestBodyToJson ({ sref, description, required, content } : requestBody) =
+      Json.JObj (optField "$ref" sref
+                 @ optField "description" description
                  @ (if required then [("required", Json.JBool true)] else [])
                  @ (case content of [] => [] | c => [("content", contentToJson c)]))
 

@@ -13,7 +13,7 @@
    The model preserves *source/document order* for paths, properties, responses
    and parameters, so the model is deterministic and round-trips: re-serializing
    and re-parsing yields a structurally equal model. The model contains no
-   `real` values, so it admits ordinary structural equality (`=`); `equal` is
+   `real` values (`VReal` holds the number as text), so it admits ordinary structural equality (`=`); `equal` is
    exposed for convenience.
 
    No FFI, threads, clock or randomness: same input, same model and same bytes
@@ -21,6 +21,21 @@
 
 signature OPENAPI =
 sig
+  (* A JSON value, as listed in `enum`. A number with a fraction or exponent is
+     held as its JSON text, which keeps the model an equality type; parsing
+     produces one fixed spelling per number, so equal numbers are equal. *)
+  datatype value =
+      VNull
+    | VBool of bool
+    | VInt  of IntInf.int
+    | VReal of string
+    | VStr  of string
+    | VArr  of value list
+    | VObj  of (string * value) list
+
+  (* A string as is, anything else as compact JSON text. *)
+  val valueToString : value -> string
+
   (* A JSON Schema object (the subset used by OpenAPI 3 component/inline
      schemas). All fields are optional/possibly-empty; `$ref` is carried in
      `sref` and, when present, the other fields are normally empty. *)
@@ -31,15 +46,19 @@ sig
     , properties : (string * schema) list   (* object properties, in order  *)
     , items      : schema option            (* array element schema         *)
     , required   : string list              (* required property names       *)
-    , enum       : string list }            (* enum values (rendered scalars)*)
+    , enum       : value list }             (* enum values                  *)
 
   type info =
     { title : string, version : string, description : string option }
 
   type server = { url : string, description : string option }
 
+  (* A parameter, response or request body may be a Reference Object. Then
+     `sref` is its "$ref" and the other fields are normally empty (`""`,
+     `false`, `NONE`, `[]`), as in `schema`. References are not resolved. *)
   type parameter =
-    { name        : string
+    { sref        : string option           (* "#/components/parameters/..." *)
+    , name        : string
     , location    : string                  (* the OpenAPI "in" field        *)
     , required    : bool
     , description : string option
@@ -48,11 +67,13 @@ sig
   type mediaType = string * schema          (* media type -> schema          *)
 
   type response =
-    { description : string
+    { sref        : string option           (* "#/components/responses/..."  *)
+    , description : string
     , content     : mediaType list }        (* e.g. ("application/json", _)   *)
 
   type requestBody =
-    { description : string option
+    { sref        : string option           (* "#/components/requestBodies/..." *)
+    , description : string option
     , required    : bool
     , content     : mediaType list }
 
@@ -85,7 +106,8 @@ sig
 
   (* Parse YAML or JSON (auto-detected). Raises `OpenApiError`. *)
   val parse     : string -> openapi
-  (* Force one syntax. *)
+  (* Force one syntax. YAML input may start with a `---` line but must hold a
+     single document. *)
   val parseJson : string -> openapi
   val parseYaml : string -> openapi
   (* Non-raising auto-detecting variant. *)
