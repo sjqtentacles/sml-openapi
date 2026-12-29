@@ -2,7 +2,7 @@
    serializers. Both syntaxes are funnelled through the vendored sml-json
    `Json.json` AST: JSON input is parsed directly by sml-json, YAML input is
    parsed by sml-yaml and adapted to `Json.json`. Serialization goes the other
-   way (model -> Json.json -> JSON text, or -> Yaml.t -> YAML text). *)
+   way (model -> Json.json -> JSON text or YAML text). *)
 
 structure OpenApi :> OPENAPI =
 struct
@@ -29,14 +29,12 @@ struct
     { title : string, version : string, description : string option }
   type server = { url : string, description : string option }
   type parameter =
-    { sref : string option, name : string, location : string, required : bool
+    { name : string, location : string, required : bool
     , description : string option, schema : schema option }
   type mediaType = string * schema
-  type response =
-    { sref : string option, description : string, content : mediaType list }
+  type response = { description : string, content : mediaType list }
   type requestBody =
-    { sref : string option, description : string option, required : bool
-    , content : mediaType list }
+    { description : string option, required : bool, content : mediaType list }
   type operation =
     { operationId : string option, summary : string option
     , description : string option, parameters : parameter list
@@ -55,6 +53,32 @@ struct
   val emptySchema =
       Schema { sref = NONE, stype = NONE, sformat = NONE, properties = [],
                items = NONE, required = [], enum = [] }
+
+  (* ===================== references ===================== *)
+  (* "$ref" is neither a parameter location nor a media type, so it marks a
+     reference without a field of its own (see openapi.sig). *)
+  val refKey = "$ref"
+
+  fun refEntry target =
+      (refKey, Schema { sref = SOME target, stype = NONE, sformat = NONE,
+                        properties = [], items = NONE, required = [], enum = [] })
+  fun contentRef content =
+      case List.find (fn (k, _) => k = refKey) content of
+          SOME (_, Schema { sref, ... }) => sref
+        | NONE => NONE
+
+  fun parameterRef ({ name, location, ... } : parameter) =
+      if location = refKey then SOME name else NONE
+  fun responseRef ({ content, ... } : response) = contentRef content
+  fun requestBodyRef ({ content, ... } : requestBody) = contentRef content
+
+  fun refParameter target : parameter =
+      { name = target, location = refKey, required = false,
+        description = NONE, schema = NONE }
+  fun refResponse target : response =
+      { description = "", content = [refEntry target] }
+  fun refRequestBody target : requestBody =
+      { description = NONE, required = false, content = [refEntry target] }
 
   (* ===================== Json.json helpers ===================== *)
   fun asObj (Json.JObj kvs) = kvs
@@ -85,10 +109,6 @@ struct
         | SOME Json.JNull => NONE
         | SOME _ => oerr ("field '" ^ k ^ "' must be a string")
         | NONE => NONE
-  (* A required string, which may be absent from a Reference Object. *)
-  fun strFieldOrRef kvs k =
-      if isSome (optStr kvs "$ref") then getOpt (optStr kvs k, "")
-      else strField kvs k
   fun boolField kvs k =
       case find kvs k of SOME (Json.JBool b) => b | _ => false
 
@@ -152,20 +172,27 @@ struct
                         SOME s => schemaOf s | NONE => emptySchema)
             end)
         (asObj j)
+  (* The "content" of an object that may be a reference. *)
+  fun contentOrRef kvs =
+      (case optStr kvs refKey of SOME r => [refEntry r] | NONE => [])
+      @ (case find kvs "content" of SOME c => contentOf c | NONE => [])
 
   fun responseOf j =
       let val kvs = asObj j
-      in { sref = optStr kvs "$ref",
-           description = (case find kvs "description" of
+      in { description = (case find kvs "description" of
                               SOME (Json.JStr s) => s | _ => ""),
-           content = (case find kvs "content" of
-                          SOME c => contentOf c | NONE => []) }
+           content = contentOrRef kvs }
       end
 
   fun parameterOf j =
-      let val kvs = asObj j
-      in { sref = optStr kvs "$ref",
-           name = strFieldOrRef kvs "name", location = strFieldOrRef kvs "in",
+      let
+        val kvs = asObj j
+        (* a name or location next to a "$ref" is ignored, as OpenAPI says *)
+        val (name, location) =
+            case optStr kvs refKey of
+                SOME r => (r, refKey)
+              | NONE => (strField kvs "name", strField kvs "in")
+      in { name = name, location = location,
            required = boolField kvs "required",
            description = optStr kvs "description",
            schema = (case find kvs "schema" of
@@ -174,10 +201,8 @@ struct
 
   fun requestBodyOf j =
       let val kvs = asObj j
-      in { sref = optStr kvs "$ref", description = optStr kvs "description",
-           required = boolField kvs "required",
-           content = (case find kvs "content" of
-                          SOME c => contentOf c | NONE => []) }
+      in { description = optStr kvs "description",
+           required = boolField kvs "required", content = contentOrRef kvs }
       end
 
   fun operationOf j =
@@ -234,7 +259,7 @@ struct
                              SOME c => SOME (componentsOf c) | NONE => NONE) }
       end
 
-  (* ===================== Yaml.t <-> Json.json ===================== *)
+  (* ===================== Yaml.t -> Json.json ===================== *)
   fun yamlToJson y =
       case y of
           Yaml.Null    => Json.JNull
@@ -248,18 +273,6 @@ struct
         | Yaml.Str s   => Json.JStr s
         | Yaml.Seq xs  => Json.JArr (List.map yamlToJson xs)
         | Yaml.Map kvs => Json.JObj (List.map (fn (k, v) => (k, yamlToJson v)) kvs)
-
-  fun jsonToYaml j =
-      case j of
-          Json.JNull   => Yaml.Null
-        | Json.JBool b => Yaml.Bool b
-          (* Both carry `IntInf.int`, so the bridge is the identity -- the old
-             `IntInf.fromInt` was a no-op widen and is dropped. *)
-        | Json.JInt n  => Yaml.Int n
-        | Json.JReal r => Yaml.Float r
-        | Json.JStr s  => Yaml.Str s
-        | Json.JArr xs => Yaml.Seq (List.map jsonToYaml xs)
-        | Json.JObj kvs => Yaml.Map (List.map (fn (k, v) => (k, jsonToYaml v)) kvs)
 
   (* ===================== parsing ===================== *)
   fun parseJson s =
@@ -294,9 +307,6 @@ struct
   (* ===================== model -> Json.json ===================== *)
   fun optField k NONE = []
     | optField k (SOME s) = [(k, Json.JStr s)]
-  (* A required string; an empty one is left out next to a `$ref`. *)
-  fun reqField sref k s =
-      if isSome sref andalso s = "" then [] else [(k, Json.JStr s)]
 
   fun schemaToJson (Schema s) =
       Json.JObj (
@@ -316,24 +326,35 @@ struct
   fun contentToJson content =
       Json.JObj (List.map (fn (mt, sch) =>
                     (mt, Json.JObj [("schema", schemaToJson sch)])) content)
+  (* The members for `content`: a reference becomes "$ref". *)
+  fun contentFields content =
+      let
+        val target = contentRef content
+        val inline = if isSome target
+                     then List.filter (fn (k, _) => k <> refKey) content
+                     else content
+      in
+        optField refKey target
+        @ (case inline of [] => [] | c => [("content", contentToJson c)])
+      end
 
-  fun responseToJson ({ sref, description, content } : response) =
-      Json.JObj (optField "$ref" sref
-                 @ reqField sref "description" description
-                 @ (case content of [] => [] | c => [("content", contentToJson c)]))
+  fun responseToJson (r as { description, content } : response) =
+      Json.JObj ((if isSome (responseRef r) andalso description = "" then []
+                  else [("description", Json.JStr description)])
+                 @ contentFields content)
 
-  fun parameterToJson ({ sref, name, location, required, description, schema } : parameter) =
-      Json.JObj (optField "$ref" sref
-                 @ reqField sref "name" name @ reqField sref "in" location
+  fun parameterToJson (p as { name, location, required, description, schema } : parameter) =
+      Json.JObj ((case parameterRef p of
+                      SOME r => [(refKey, Json.JStr r)]
+                    | NONE => [("name", Json.JStr name), ("in", Json.JStr location)])
                  @ (if required then [("required", Json.JBool true)] else [])
                  @ optField "description" description
                  @ (case schema of NONE => [] | SOME sc => [("schema", schemaToJson sc)]))
 
-  fun requestBodyToJson ({ sref, description, required, content } : requestBody) =
-      Json.JObj (optField "$ref" sref
-                 @ optField "description" description
+  fun requestBodyToJson ({ description, required, content } : requestBody) =
+      Json.JObj (optField "description" description
                  @ (if required then [("required", Json.JBool true)] else [])
-                 @ (case content of [] => [] | c => [("content", contentToJson c)]))
+                 @ contentFields content)
 
   fun operationToJson ({ operationId, summary, description, parameters,
                          requestBody, responses } : operation) =
@@ -380,7 +401,58 @@ struct
 
   (* ===================== serialization ===================== *)
   fun toJson m = JsonPretty.toStringIndent 2 (modelToJson m)
-  fun toYaml m = Yaml.toString (jsonToYaml (modelToJson m))
+
+  (* YAML text of a string. sml-yaml quotes most strings that need it; added
+     here are other spellings of null/true/false, which it would read back as
+     such, and the characters that no plain scalar may start with. *)
+  fun yamlStr s =
+      let
+        val text = Yaml.toString (Yaml.Str s)
+        val lower = String.map Char.toLower s
+        fun starts c = String.isPrefix (String.str c) s
+        val special =
+            List.exists (fn w => w = lower) ["null", "true", "false"]
+            orelse List.exists starts (String.explode "&*!%@`|>")
+            orelse s = "?" orelse String.isPrefix "? " s
+            orelse CharVector.exists (fn c => c = #"\r") s
+      in
+        if special andalso not (String.isPrefix "\"" text)
+        then "\"" ^ String.translate (fn #"\\" => "\\\\" | #"\r" => "\\r"
+                                       | c => String.str c) s ^ "\""
+        else text
+      end
+
+  (* YAML text of a real: "-" for SML's "~", and always a fraction or an
+     exponent, so that it reads back as a real. *)
+  fun yamlReal r =
+      let val text = String.translate
+                       (fn #"~" => "-" | #"E" => "e" | c => String.str c)
+                       (Yaml.toString (Yaml.Float r))
+      in if CharVector.exists (fn c => c = #"." orelse c = #"e") text
+         then text else text ^ ".0"
+      end
+
+  (* Block-style YAML, laid out as `Yaml.toString` does. *)
+  fun yamlOf json =
+      let
+        (* what fits on the line of its key or dash *)
+        fun inline (Json.JStr s)  = SOME (yamlStr s)
+          | inline (Json.JReal r) = SOME (yamlReal r)
+          | inline (Json.JArr (_ :: _)) = NONE
+          | inline (Json.JObj (_ :: _)) = NONE
+          | inline j = SOME (JsonPretty.toString j)
+        fun entry ind (head, sep, v) =
+            case inline v of
+                SOME text => [ind ^ head ^ sep ^ text]
+              | NONE => (ind ^ head) :: block (ind ^ "  ") v
+        and block ind (Json.JArr xs) =
+              List.concat (List.map (fn x => entry ind ("-", " ", x)) xs)
+          | block ind (Json.JObj kvs) =
+              List.concat (List.map (fn (k, v) => entry ind (yamlStr k ^ ":", " ", v)) kvs)
+          | block ind j = [ind ^ JsonPretty.toString j]
+      in String.concat (List.map (fn line => line ^ "\n") (block "" json)) end
+
+  fun toYaml m = yamlOf (modelToJson m)
 
   fun equal (a : openapi, b : openapi) = a = b
 end

@@ -53,12 +53,8 @@ sig
 
   type server = { url : string, description : string option }
 
-  (* A parameter, response or request body may be a Reference Object. Then
-     `sref` is its "$ref" and the other fields are normally empty (`""`,
-     `false`, `NONE`, `[]`), as in `schema`. References are not resolved. *)
   type parameter =
-    { sref        : string option           (* "#/components/parameters/..." *)
-    , name        : string
+    { name        : string
     , location    : string                  (* the OpenAPI "in" field        *)
     , required    : bool
     , description : string option
@@ -67,13 +63,11 @@ sig
   type mediaType = string * schema          (* media type -> schema          *)
 
   type response =
-    { sref        : string option           (* "#/components/responses/..."  *)
-    , description : string
+    { description : string
     , content     : mediaType list }        (* e.g. ("application/json", _)   *)
 
   type requestBody =
-    { sref        : string option           (* "#/components/requestBodies/..." *)
-    , description : string option
+    { description : string option
     , required    : bool
     , content     : mediaType list }
 
@@ -100,6 +94,22 @@ sig
     , servers    : server list
     , paths      : (string * pathItem) list
     , components : components option }
+
+  (* A parameter, response or request body may be a Reference Object, a "$ref"
+     in place of the object itself. The `...Ref` functions return its target,
+     or NONE for an inline object; the `ref...` functions build one. References
+     are not resolved.
+
+     In the records a reference looks like this: a parameter has location
+     "$ref" and the target as its name; a response or request body has a content
+     entry named "$ref" whose schema has the target as its `sref`. Neither can
+     occur in an inline object. *)
+  val parameterRef   : parameter -> string option
+  val responseRef    : response -> string option
+  val requestBodyRef : requestBody -> string option
+  val refParameter   : string -> parameter
+  val refResponse    : string -> response
+  val refRequestBody : string -> requestBody
 
   (* Raised on a parse error or a structurally invalid document. *)
   exception OpenApiError of string

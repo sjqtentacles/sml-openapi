@@ -38,13 +38,11 @@ structure OpenApi : sig
     , required : string list, enum : value list }
   type info       = { title : string, version : string, description : string option }
   type server     = { url : string, description : string option }
-  (* sref: the "$ref" when the object is a reference; the rest is then empty *)
-  type parameter  = { sref : string option, name : string, location : string, required : bool
+  type parameter  = { name : string, location : string, required : bool
                     , description : string option, schema : schema option }
   type mediaType  = string * schema
-  type response   = { sref : string option, description : string, content : mediaType list }
-  type requestBody = { sref : string option, description : string option, required : bool
-                     , content : mediaType list }
+  type response   = { description : string, content : mediaType list }
+  type requestBody = { description : string option, required : bool, content : mediaType list }
   type operation  = { operationId : string option, summary : string option
                     , description : string option, parameters : parameter list
                     , requestBody : requestBody option, responses : (string * response) list }
@@ -53,6 +51,15 @@ structure OpenApi : sig
   type components = { schemas : (string * schema) list }
   type openapi    = { openapi : string, info : info, servers : server list
                     , paths : (string * pathItem) list, components : components option }
+
+  (* References ("$ref" in place of the object): the target, NONE if inline;
+     and constructors. `openapi.sig` says how the records hold them. *)
+  val parameterRef   : parameter -> string option
+  val responseRef    : response -> string option
+  val requestBodyRef : requestBody -> string option
+  val refParameter   : string -> parameter
+  val refResponse    : string -> response
+  val refRequestBody : string -> requestBody
 
   exception OpenApiError of string
   val parse     : string -> openapi      (* auto-detect YAML/JSON; raises *)
@@ -193,14 +200,14 @@ examples/
   demo.sml       parse YAML / inspect / serialize JSON / round-trip
 test/
   harness.sml    shared assertion harness
-  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (61 checks)
+  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (73 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-61 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
+73 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
 **both** JSON and the equivalent YAML: top-level fields, servers, the `/pets`
 path with `get` (operationId `listPets`, a `200` response whose schema is an
 array of `$ref` `#/components/schemas/Pet`) and `post` (a required
@@ -211,7 +218,8 @@ serialization are re-parsed to confirm structural round-trips. Run
 `make all-tests` to verify identical output under both compilers.
 
 Further checks cover `$ref` in parameters, responses and request bodies, `---`
-document markers, and typed `enum` members.
+document markers, typed `enum` members, and YAML output of numbers and of
+strings that need quotes.
 
 Integers are handled losslessly. `sml-json`'s `JInt` and `sml-yaml`'s `Int`
 both carry an arbitrary-precision `IntInf.int`, so the YAML↔JSON bridge is the
