@@ -200,14 +200,14 @@ examples/
   demo.sml       parse YAML / inspect / serialize JSON / round-trip
 test/
   harness.sml    shared assertion harness
-  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (73 checks)
+  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (80 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-73 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
+80 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
 **both** JSON and the equivalent YAML: top-level fields, servers, the `/pets`
 path with `get` (operationId `listPets`, a `200` response whose schema is an
 array of `$ref` `#/components/schemas/Pet`) and `post` (a required

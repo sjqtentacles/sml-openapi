@@ -402,9 +402,9 @@ struct
   (* ===================== serialization ===================== *)
   fun toJson m = JsonPretty.toStringIndent 2 (modelToJson m)
 
-  (* YAML text of a string. sml-yaml quotes most strings that need it; added
-     here are other spellings of null/true/false, which it would read back as
-     such, and the characters that no plain scalar may start with. *)
+  (* YAML text of a string. sml-yaml quotes the strings that need it; the
+     check here keeps the output safe for spellings of null/true/false and the
+     characters that no plain scalar may start with, whatever it does. *)
   fun yamlStr s =
       let
         val text = Yaml.toString (Yaml.Str s)

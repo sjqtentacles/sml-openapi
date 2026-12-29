@@ -377,6 +377,29 @@ struct
       val () = checkStringList "quoted where YAML needs it"
                  (["\"True\"", "\"*/*\"", "\"@x\"", "plain", "a*b"],
                   enumLines (withEnum (List.map O.VStr ["True", "*/*", "@x", "plain", "a*b"])))
+      val () = checkStringList "hexadecimal and octal look-alikes are quoted"
+                 (["\"0x1F\"", "\"0o17\""],
+                  enumLines (withEnum (List.map O.VStr ["0x1F", "0o17"])))
+      (* the whole document, not only enum members *)
+      val odd = O.parseJson
+        "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Null\",\"version\":\"1.0\"},\
+        \\"paths\":{\"/a\":{\"get\":{\"summary\":\"True\",\"responses\":{\"200\":\
+        \{\"description\":\"FALSE\",\"content\":{\"*/*\":{\"schema\":{\"type\":\"string\"}}}}}}}}}"
+      val () = roundTrips "True, Null, FALSE, 1.0 and */* in other fields" odd
+
+      val () = section "unquoted versions in YAML"
+      fun versions v info =
+        let val m = O.parseYaml ("openapi: " ^ v ^ "\ninfo:\n  title: T\n  version: "
+                                 ^ info ^ "\npaths: {}\n")
+        in [#openapi m, #version (#info m)] end
+        handle O.OpenApiError e => [e]
+      val () = checkStringList "3.0.0, 1.0.0" (["3.0.0", "1.0.0"], versions "3.0.0" "1.0.0")
+      val () = checkStringList "3.0.3, 2024-01-02"
+                 (["3.0.3", "2024-01-02"], versions "3.0.3" "2024-01-02")
+      val () = checkStringList "with comments" (["3.0.3", "1.2.3"],
+                 versions "3.0.3 # spec" "1.2.3 # ours")
+      val () = checkStringList "1.0 is a number and must be quoted"
+                 (["field 'version' must be a string"], versions "3.0.0" "1.0")
     in
       Harness.run ()
     end
