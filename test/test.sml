@@ -211,7 +211,7 @@ struct
          CRASHED: the YAML->JSON bridge's `IntInf.toInt` raised `Overflow`, and
          `Int.fromString`/`Int.toString` overflowed under 32-bit MLton. We place
          it in an `enum`, whose members are carried through the typed model as
-         rendered scalars (`scalarStr (Json.JInt n) = IntInf.toString n`), so the
+         typed values (`VInt` holds an `IntInf.int`), so the
          value survives parse -> model -> re-serialize end to end. *)
       val () = section "large integers (YAML<->JSON, > 2^31)"
       val bigYaml =
@@ -240,7 +240,8 @@ struct
       (* Pull the single enum member out of the Stamp schema. *)
       fun stampEnum (m : O.openapi) =
         case #components m of
-            SOME { schemas = [ (_, O.Schema { enum, ... }) ] } => enum
+            SOME { schemas = [ (_, O.Schema { enum, ... }) ] } =>
+              List.map O.valueToString enum
           | _ => [ "<no Stamp schema>" ]
       val myBig = O.parseYaml bigYaml
       val mjBig = O.parseJson bigJson
@@ -260,6 +261,145 @@ struct
                  (["1700000000000"], stampEnum (O.parseJson (O.toJson mjBig)))
       val () = checkStringList "large int still intact after YAML round-trip"
                  (["1700000000000"], stampEnum (O.parseYaml (O.toYaml myBig)))
+
+      (* A document with one operation (its members as JSON text) and one
+         schema S. *)
+      fun docWith (opMembers, schema) =
+        "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"T\",\"version\":\"1\"},\
+        \\"paths\":{\"/p\":{\"get\":{" ^ opMembers ^ "}}},\
+        \\"components\":{\"schemas\":{\"S\":" ^ schema ^ "}}}"
+      fun getOf (m : O.openapi) = valOf (#get (#2 (hd (#paths m))))
+      fun roundTrips name m =
+        ( checkBool (name ^ ": parseJson (toJson m) = m") (true, O.equal (O.parseJson (O.toJson m), m))
+        ; checkBool (name ^ ": parseYaml (toYaml m) = m") (true, O.equal (O.parseYaml (O.toYaml m), m)) )
+      fun raises name msg thunk =
+        checkString name (msg, (ignore (thunk ()); "no exception")
+                               handle O.OpenApiError m => m)
+
+      val () = section "$ref in parameters, responses and request bodies"
+      val mr = O.parseJson (docWith
+        ("\"parameters\":[{\"$ref\":\"#/components/parameters/limit\"},\
+         \{\"name\":\"q\",\"in\":\"query\"}],\
+         \\"requestBody\":{\"$ref\":\"#/components/requestBodies/B\"},\
+         \\"responses\":{\"200\":{\"$ref\":\"#/components/responses/Ok\"},\
+         \\"404\":{\"description\":\"\"}}", "{}"))
+      val opr = getOf mr
+      val () = checkBool "parameter references" (true,
+                 List.map O.parameterRef (#parameters opr)
+                   = [SOME "#/components/parameters/limit", NONE])
+      val () = checkString "inline parameter name" ("q", #name (List.last (#parameters opr)))
+      val () = checkBool "request body reference" (true,
+                 O.requestBodyRef (valOf (#requestBody opr)) = SOME "#/components/requestBodies/B")
+      val () = checkBool "response references" (true,
+                 List.map (O.responseRef o #2) (#responses opr)
+                   = [SOME "#/components/responses/Ok", NONE])
+      val () = roundTrips "references" mr
+      val () = checkBool "references can be built" (true,
+                 hd (#parameters opr) = O.refParameter "#/components/parameters/limit"
+                 andalso #requestBody opr = SOME (O.refRequestBody "#/components/requestBodies/B")
+                 andalso #2 (hd (#responses opr)) = O.refResponse "#/components/responses/Ok")
+      val msib = O.parseJson (docWith
+        ("\"parameters\":[{\"$ref\":\"#/p\",\"name\":\"n\",\"in\":\"query\",\"description\":\"d\"}],\
+         \\"responses\":{\"200\":{\"$ref\":\"#/r\",\"description\":\"d\"}}", "{}"))
+      val () = checkBool "description next to $ref is kept" (true,
+                 #description (hd (#parameters (getOf msib))) = SOME "d"
+                 andalso #description (#2 (hd (#responses (getOf msib)))) = "d")
+      val () = roundTrips "references with siblings" msib
+      val outr = O.toJson mr
+      fun times sub =
+        let fun go (s, n) =
+              let val (_, rest) = Substring.position sub s
+              in if Substring.isEmpty rest then n
+                 else go (Substring.triml (String.size sub) rest, n + 1) end
+        in go (Substring.full outr, 0) end
+      val () = checkInt "only the inline response has a description" (1, times "\"description\"")
+      val () = checkInt "only the inline parameter has a name" (1, times "\"name\"")
+      val () = raises "a parameter without $ref still needs a name"
+                 "missing required field 'name'"
+                 (fn () => O.parseJson (docWith ("\"parameters\":[{\"in\":\"query\"}]", "{}")))
+
+      val () = section "YAML document markers"
+      val body = "openapi: '3.0.0'\ninfo:\n  title: T\n  version: '1'\npaths: {}\n"
+      val plain = O.parseYaml body
+      fun sameAsPlain name src =
+        checkBool name (true, O.equal (O.parseYaml src, plain) handle O.OpenApiError _ => false)
+      val () = sameAsPlain "leading ---" ("---\n" ^ body)
+      val () = sameAsPlain "comment above ---" ("# generated\n---\n" ^ body)
+      val () = sameAsPlain "trailing ---" (body ^ "---\n")
+      val () = raises "two documents" "expected a single YAML document"
+                 (fn () => O.parseYaml (body ^ "---\n" ^ body))
+      val () = raises "no document" "empty YAML document" (fn () => O.parseYaml "")
+
+      val () = section "enum members keep their type"
+      fun enumOf (m : O.openapi) =
+        case #components m of
+            SOME { schemas = [ (_, O.Schema { enum, ... }) ] } => enum
+          | _ => []
+      val me = O.parseJson (docWith
+                 ("", "{\"enum\":[1,\"1\",true,\"true\",null,0.5,2.0,[1,\"a\"],{\"k\":false}]}"))
+      val () = check "typed members"
+                 (case enumOf me of
+                      [ O.VInt 1, O.VStr "1", O.VBool true, O.VStr "true", O.VNull
+                      , O.VReal _, O.VReal "2.0"
+                      , O.VArr [O.VInt 1, O.VStr "a"], O.VObj [("k", O.VBool false)] ] => true
+                    | _ => false)
+      val () = checkBool "all of them survive JSON" (true, O.equal (O.parseJson (O.toJson me), me))
+      val () = roundTrips "enum" me
+      val () = checkBool "JSON and YAML numbers agree" (true,
+                 enumOf (O.parseJson (docWith ("", "{\"enum\":[0.5,5e-1,1.25]}")))
+                   = enumOf (O.parseYaml (body ^
+                       "components:\n  schemas:\n    S:\n      enum: [0.5, 0.50, 1.25]\n")))
+      val mn = O.parseJson (docWith ("", "{\"enum\":[-3,-0.5]}"))
+      val () = checkString "negative integer as text" ("-3", O.valueToString (hd (enumOf mn)))
+      val () = roundTrips "negative numbers" mn
+      fun withEnum vs : O.openapi =
+        { openapi = #openapi me, info = #info me, servers = #servers me, paths = #paths me
+        , components = SOME { schemas = [ ("S", O.Schema
+            { sref = NONE, stype = NONE, sformat = NONE, properties = [], items = NONE
+            , required = [], enum = vs }) ] } }
+      val () = raises "toJson refuses a VReal that is not a number" "not a JSON number: x"
+                 (fn () => O.toJson (withEnum [O.VReal "x"]))
+
+      val () = section "YAML output"
+      fun enumLines m =
+        List.mapPartial
+          (fn l => if String.isPrefix "        - " l then SOME (String.extract (l, 10, NONE)) else NONE)
+          (String.fields (fn c => c = #"\n") (O.toYaml m))
+      val () = checkStringList "numbers" (["-3", "2.0", "-2.0", "-0.5"],
+                 enumLines (withEnum [O.VInt ~3, O.VReal "2.0", O.VReal "-2.0", O.VReal "-0.5"]))
+      val () = checkBool "ends with a newline" (true, String.isSuffix "\n" (O.toYaml me))
+      val () = roundTrips "tiny and huge reals"
+                 (O.parseJson (docWith ("", "{\"enum\":[1e-20,-2.5e-7,1.5e300]}")))
+      val () = roundTrips "strings that look like something else"
+                 (withEnum (List.map O.VStr
+                   ["True", "NULL", "false", "~", "-3", "2.0", "*/*", "&a", "!t", "%d", "@x", "`",
+                    "|", ">=1", "?", "? a", "a\\b", "*\\", "a\rb", "", " x ", "a: b", "#", "\"q\""]))
+      val () = checkStringList "quoted where YAML needs it"
+                 (["\"True\"", "\"*/*\"", "\"@x\"", "plain", "a*b"],
+                  enumLines (withEnum (List.map O.VStr ["True", "*/*", "@x", "plain", "a*b"])))
+      val () = checkStringList "hexadecimal and octal look-alikes are quoted"
+                 (["\"0x1F\"", "\"0o17\""],
+                  enumLines (withEnum (List.map O.VStr ["0x1F", "0o17"])))
+      (* the whole document, not only enum members *)
+      val odd = O.parseJson
+        "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Null\",\"version\":\"1.0\"},\
+        \\"paths\":{\"/a\":{\"get\":{\"summary\":\"True\",\"responses\":{\"200\":\
+        \{\"description\":\"FALSE\",\"content\":{\"*/*\":{\"schema\":{\"type\":\"string\"}}}}}}}}}"
+      val () = roundTrips "True, Null, FALSE, 1.0 and */* in other fields" odd
+
+      val () = section "unquoted versions in YAML"
+      fun versions v info =
+        let val m = O.parseYaml ("openapi: " ^ v ^ "\ninfo:\n  title: T\n  version: "
+                                 ^ info ^ "\npaths: {}\n")
+        in [#openapi m, #version (#info m)] end
+        handle O.OpenApiError e => [e]
+      val () = checkStringList "3.0.0, 1.0.0" (["3.0.0", "1.0.0"], versions "3.0.0" "1.0.0")
+      val () = checkStringList "3.0.3, 2024-01-02"
+                 (["3.0.3", "2024-01-02"], versions "3.0.3" "2024-01-02")
+      val () = checkStringList "with comments" (["3.0.3", "1.2.3"],
+                 versions "3.0.3 # spec" "1.2.3 # ours")
+      val () = checkStringList "1.0 is a number and must be quoted"
+                 (["field 'version' must be a string"], versions "3.0.0" "1.0")
     in
       Harness.run ()
     end

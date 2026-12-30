@@ -13,7 +13,7 @@
    The model preserves *source/document order* for paths, properties, responses
    and parameters, so the model is deterministic and round-trips: re-serializing
    and re-parsing yields a structurally equal model. The model contains no
-   `real` values, so it admits ordinary structural equality (`=`); `equal` is
+   `real` values (`VReal` holds the number as text), so it admits ordinary structural equality (`=`); `equal` is
    exposed for convenience.
 
    No FFI, threads, clock or randomness: same input, same model and same bytes
@@ -21,6 +21,21 @@
 
 signature OPENAPI =
 sig
+  (* A JSON value, as listed in `enum`. A number with a fraction or exponent is
+     held as its JSON text, which keeps the model an equality type; parsing
+     produces one fixed spelling per number, so equal numbers are equal. *)
+  datatype value =
+      VNull
+    | VBool of bool
+    | VInt  of IntInf.int
+    | VReal of string
+    | VStr  of string
+    | VArr  of value list
+    | VObj  of (string * value) list
+
+  (* A string as is, anything else as compact JSON text. *)
+  val valueToString : value -> string
+
   (* A JSON Schema object (the subset used by OpenAPI 3 component/inline
      schemas). All fields are optional/possibly-empty; `$ref` is carried in
      `sref` and, when present, the other fields are normally empty. *)
@@ -31,7 +46,7 @@ sig
     , properties : (string * schema) list   (* object properties, in order  *)
     , items      : schema option            (* array element schema         *)
     , required   : string list              (* required property names       *)
-    , enum       : string list }            (* enum values (rendered scalars)*)
+    , enum       : value list }             (* enum values                  *)
 
   type info =
     { title : string, version : string, description : string option }
@@ -80,12 +95,29 @@ sig
     , paths      : (string * pathItem) list
     , components : components option }
 
+  (* A parameter, response or request body may be a Reference Object, a "$ref"
+     in place of the object itself. The `...Ref` functions return its target,
+     or NONE for an inline object; the `ref...` functions build one. References
+     are not resolved.
+
+     In the records a reference looks like this: a parameter has location
+     "$ref" and the target as its name; a response or request body has a content
+     entry named "$ref" whose schema has the target as its `sref`. Neither can
+     occur in an inline object. *)
+  val parameterRef   : parameter -> string option
+  val responseRef    : response -> string option
+  val requestBodyRef : requestBody -> string option
+  val refParameter   : string -> parameter
+  val refResponse    : string -> response
+  val refRequestBody : string -> requestBody
+
   (* Raised on a parse error or a structurally invalid document. *)
   exception OpenApiError of string
 
   (* Parse YAML or JSON (auto-detected). Raises `OpenApiError`. *)
   val parse     : string -> openapi
-  (* Force one syntax. *)
+  (* Force one syntax. YAML input may start with a `---` line but must hold a
+     single document. *)
   val parseJson : string -> openapi
   val parseYaml : string -> openapi
   (* Non-raising auto-detecting variant. *)

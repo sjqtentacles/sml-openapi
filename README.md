@@ -12,7 +12,8 @@ equivalent JSON parse equal.
 No FFI, threads, clock or randomness: the same input always builds the same
 model and serializes to the same bytes under **MLton** and **Poly/ML**. Paths,
 properties, responses and parameters keep document order, and the model holds
-no `real` values, so it admits ordinary structural equality and round-trips:
+no `real` values (fractional numbers in `enum` are kept as text), so it admits
+ordinary structural equality and round-trips:
 `parse` ∘ `toJson` ∘ `parse` (and the YAML pair) yield an equal model.
 
 - Typed model: `openapi` / `info` / `server` / `pathItem` (operations keyed by
@@ -26,10 +27,15 @@ no `real` values, so it admits ordinary structural equality and round-trips:
 
 ```sml
 structure OpenApi : sig
+  datatype value = VNull | VBool of bool | VInt of IntInf.int
+                 | VReal of string       (* the number as JSON text *)
+                 | VStr of string | VArr of value list | VObj of (string * value) list
+  val valueToString : value -> string    (* strings as is, the rest as JSON text *)
+
   datatype schema = Schema of
     { sref : string option, stype : string option, sformat : string option
     , properties : (string * schema) list, items : schema option
-    , required : string list, enum : string list }
+    , required : string list, enum : value list }
   type info       = { title : string, version : string, description : string option }
   type server     = { url : string, description : string option }
   type parameter  = { name : string, location : string, required : bool
@@ -45,6 +51,15 @@ structure OpenApi : sig
   type components = { schemas : (string * schema) list }
   type openapi    = { openapi : string, info : info, servers : server list
                     , paths : (string * pathItem) list, components : components option }
+
+  (* References ("$ref" in place of the object): the target, NONE if inline;
+     and constructors. `openapi.sig` says how the records hold them. *)
+  val parameterRef   : parameter -> string option
+  val responseRef    : response -> string option
+  val requestBodyRef : requestBody -> string option
+  val refParameter   : string -> parameter
+  val refResponse    : string -> response
+  val refRequestBody : string -> requestBody
 
   exception OpenApiError of string
   val parse     : string -> openapi      (* auto-detect YAML/JSON; raises *)
@@ -185,14 +200,14 @@ examples/
   demo.sml       parse YAML / inspect / serialize JSON / round-trip
 test/
   harness.sml    shared assertion harness
-  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (39 checks)
+  test.sml       Petstore-lite in JSON and YAML; equality + round-trips (80 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-39 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
+80 deterministic checks against a Petstore-lite OpenAPI 3.0 spec supplied in
 **both** JSON and the equivalent YAML: top-level fields, servers, the `/pets`
 path with `get` (operationId `listPets`, a `200` response whose schema is an
 array of `$ref` `#/components/schemas/Pet`) and `post` (a required
@@ -201,6 +216,10 @@ array of `$ref` `#/components/schemas/Pet`) and `post` (a required
 encodings are asserted to parse to the same model, and both JSON and YAML
 serialization are re-parsed to confirm structural round-trips. Run
 `make all-tests` to verify identical output under both compilers.
+
+Further checks cover `$ref` in parameters, responses and request bodies, `---`
+document markers, typed `enum` members, and YAML output of numbers and of
+strings that need quotes.
 
 Integers are handled losslessly. `sml-json`'s `JInt` and `sml-yaml`'s `Int`
 both carry an arbitrary-precision `IntInf.int`, so the YAML↔JSON bridge is the
